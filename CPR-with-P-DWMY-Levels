@@ -1,0 +1,652 @@
+//@version=5
+indicator('CPR with P-DWMY Levels2', max_bars_back=5000, max_lines_count=60, overlay=true)
+
+// ─── Inputs ────────────────────────────────────────────────────────────────
+TF1ShowPivotRange  = input(true,      'Time Frame 1 - Show Pivot Range')
+TF1ShowTargets     = input(true,      'Time Frame 1 - Show Targets')
+TF1PivotTranspIn   = input.int(65,    'Time Frame 1 - Pivot Brightness', minval=0, maxval=100, step=5)
+TF1PivotTransp     = 100 - TF1PivotTranspIn
+TF1PivotRangeColor = input(color.new(#cecece, 65), 'Time Frame 1 - Pivot Range Fill Color')
+TF1                = input.timeframe('D', 'Time Frame 1')
+
+TF2ShowPivotRange = input(true, 'Time Frame 2 - Show Pivot Range')
+TF2ShowTargets    = input(true, 'Time Frame 2 - Show Targets')
+TF2PivotTranspIn  = input.int(85, 'Time Frame 2 - Pivot Brightness', minval=0, maxval=100, step=5)
+TF2PivotTransp    = 100 - TF2PivotTranspIn
+TF2PivotRangeColor= input(color.new(#3f95fc, 70), 'Time Frame 2 - Pivot Range Fill Color')
+TF2               = input.timeframe('W', 'Time Frame 2')
+
+showDailyLevels   = input.bool(true, 'Show Previous Day Levels')
+showWeeklyLevels  = input.bool(true, 'Show Previous Week Levels')
+showMonthlyLevels = input.bool(true, 'Show Previous Month Levels')
+showYearlyLevels  = input.bool(true, 'Show Previous Year Levels')
+
+// ─── EMA / VWAP / BB Inputs ────────────────────────────────────────────────
+
+showAllEma = input.bool(false,  'Show All EMA')
+showBB     = input.bool(true,  'Show BB')
+showVWAP   = input.bool(true,  'Show VWAP')
+showEMA9   = input.bool(true,  'Show EMA 9')
+showEMA21  = input.bool(true,  'Show EMA 21')
+showEMA200 = input.bool(true,  'Show EMA 200')
+
+
+
+// ===================  TF1 DAILY CPR BLOCK  ================================
+// show only current calendar day on intraday charts
+
+showTodayOnly = timeframe.isintraday and year(time) == year(timenow) and month(time) == month(timenow) and dayofmonth(time) == dayofmonth(timenow)
+
+// ─── RSI ───────────────────────────────────────────────────────────────────
+RSI14     = ta.rsi(close, 14)
+RSI14OB   = RSI14 > 70 ? 1 : 0
+RSI14OS   = RSI14 < 30 ? 1 : 0
+RSI14OBOS = RSI14OB or RSI14OS ? 1 : 0
+
+// ─── TF1 OHLC aggregation ──────────────────────────────────────────────────
+TF1is_new_bar(t) =>
+    ta.change(time(t)) != 0
+
+TF1get_ohlc(t) =>
+    var float TF1_open  = na
+    var float TF1_high  = na
+    var float TF1_low   = na
+    var float TF1_close = na
+
+    TF1_switch = TF1is_new_bar(t)
+
+    TF1_open  := TF1_switch ? open : nz(TF1_open[1], open)
+    TF1_high  := TF1_switch or high > TF1_high[1] ? high : nz(TF1_high[1], high)
+    TF1_low   := TF1_switch or low  < TF1_low[1]  ? low  : nz(TF1_low[1], low)
+    TF1_close := close
+
+    [TF1_open, TF1_high, TF1_low, TF1_close]
+
+[TF1o, TF1h, TF1l, TF1c] = TF1get_ohlc(TF1)
+
+// ─── Pivot variables ───────────────────────────────────────────────────────
+var float TF1p_pivot = 0.0
+var float TF1p_bc    = 0.0
+var float TF1p_tc    = 0.0
+
+var float TF1p_h     = 0.0
+var float TF1p_l     = 0.0
+
+float TF1w_pivot = math.avg(TF1h, TF1l, TF1c)
+float TF1w_bc    = math.avg(TF1h, TF1l)
+float TF1w_tc    = TF1w_pivot - TF1w_bc + TF1w_pivot
+
+if TF1is_new_bar(TF1)
+    TF1p_pivot := TF1w_pivot[1]
+    TF1p_bc    := TF1w_bc[1]
+    TF1p_tc    := TF1w_tc[1]
+    TF1p_h     := TF1h[1]
+    TF1p_l     := TF1l[1]
+else
+    TF1p_pivot := TF1p_pivot[1]
+    TF1p_bc    := TF1p_bc[1]
+    TF1p_tc    := TF1p_tc[1]
+    TF1p_h     := TF1p_h[1]
+    TF1p_l     := TF1p_l[1]
+
+// ─── R/S levels ────────────────────────────────────────────────────────────
+TF1r_1 = TF1p_pivot + TF1p_pivot - TF1p_l
+TF1s_1 = TF1p_pivot - (TF1p_h - TF1p_pivot)
+TF1r_2 = TF1p_pivot + TF1p_h - TF1p_l
+TF1s_2 = TF1p_pivot - (TF1p_h - TF1p_l)
+TF1r_3 = TF1p_h + 2.0 * (TF1p_pivot - TF1p_l)
+TF1s_3 = TF1p_l - 2.0 * (TF1p_h - TF1p_pivot)
+
+// ─── Time ranges for lines ────────────────────────────────────────────────
+var int TF1BarsSince     = 0
+TF1BarsSince := TF1is_new_bar(TF1) ? 0 : TF1BarsSince[1] + 1
+
+var int TF1TimeFromCalcA = 0
+var int TF1TimeToCalcA   = 0
+
+if ta.change(time(TF1))
+    TF1TimeFromCalcA := bar_index[1]
+    TF1TimeToCalcA   := bar_index
+
+TF1TimeFromCalcB = bar_index[math.min(TF1BarsSince, 300)]
+TF1TimeToCalcB   = bar_index
+
+TF1TimeFrom = timeframe.isintraday ? TF1TimeFromCalcB : TF1TimeFromCalcA
+TF1TimeTo   = timeframe.isintraday ? TF1TimeToCalcB   : TF1TimeToCalcA
+
+// ─── Target extensions (only current day) ─────────────────────────────────
+var line TF1r_3_Extension = na
+var line TF1r_2_Extension = na
+var line TF1r_1_Extension = na
+var line TF1_PP_Extension = na
+var line TF1s_1_Extension = na
+var line TF1s_2_Extension = na
+var line TF1s_3_Extension = na
+
+if not na(TF1r_3_Extension[1])
+    line.delete(TF1r_3_Extension[1])
+if not na(TF1r_2_Extension[1])
+    line.delete(TF1r_2_Extension[1])
+if not na(TF1r_1_Extension[1])
+    line.delete(TF1r_1_Extension[1])
+if not na(TF1_PP_Extension[1])
+    line.delete(TF1_PP_Extension[1])
+if not na(TF1s_1_Extension[1])
+    line.delete(TF1s_1_Extension[1])
+if not na(TF1s_2_Extension[1])
+    line.delete(TF1s_2_Extension[1])
+if not na(TF1s_3_Extension[1])
+    line.delete(TF1s_3_Extension[1])
+
+TF1r_3_Extension := na
+TF1r_2_Extension := na
+TF1r_1_Extension := na
+TF1_PP_Extension := na
+TF1s_1_Extension := na
+TF1s_2_Extension := na
+TF1s_3_Extension := na
+
+if TF1ShowTargets and showTodayOnly
+    if TF1r_3 > 0
+        TF1r_3_Extension := line.new(
+             TF1TimeFrom, TF1r_3, TF1TimeTo, TF1r_3,
+             color=color.new(color.green, 10), style=line.style_dotted, extend=extend.right, width=2)
+    if TF1r_2 > 0
+        TF1r_2_Extension := line.new(
+             TF1TimeFrom, TF1r_2, TF1TimeTo, TF1r_2,
+             color=color.new(color.green, 10), style=line.style_dotted, extend=extend.right, width=2)
+    if TF1r_1 > 0
+        TF1r_1_Extension := line.new(
+             TF1TimeFrom, TF1r_1, TF1TimeTo, TF1r_1,
+             color=color.new(color.green, 10), style=line.style_dotted, extend=extend.right, width=2)
+    if TF1p_pivot > 0
+        TF1_PP_Extension := line.new(
+             TF1TimeFrom, TF1p_pivot, TF1TimeTo, TF1p_pivot,
+             color=color.new(color.orange, 10), style=line.style_dotted, extend=extend.right, width=2)
+    if TF1s_1 > 0
+        TF1s_1_Extension := line.new(
+             TF1TimeFrom, TF1s_1, TF1TimeTo, TF1s_1,
+             color=color.new(color.red, 10), style=line.style_dotted, extend=extend.right, width=2)
+    if TF1s_2 > 0
+        TF1s_2_Extension := line.new(
+             TF1TimeFrom, TF1s_2, TF1TimeTo, TF1s_2,
+             color=color.new(color.red, 10), style=line.style_dotted, extend=extend.right, width=2)
+    if TF1s_3 > 0
+        TF1s_3_Extension := line.new(
+             TF1TimeFrom, TF1s_3, TF1TimeTo, TF1s_3,
+             color=color.new(color.red, 10), style=line.style_dotted, extend=extend.right, width=2)
+
+// ─── CPR color logic ───────────────────────────────────────────────────────
+TF1PivotColor =
+     TF1p_tc < TF1p_bc and TF1w_pivot < TF1p_pivot and TF1w_pivot > TF1p_tc ? color.orange :
+     TF1p_tc > TF1p_bc and TF1w_pivot > TF1p_pivot and TF1w_pivot < TF1p_tc ? color.orange :
+     TF1c < math.max(TF1p_bc, TF1p_tc) and TF1c > math.min(TF1p_bc, TF1p_tc) ? color.orange :
+     TF1w_pivot < TF1p_pivot ? color.red :
+     TF1w_pivot > TF1p_pivot ? color.green :
+     color.silver
+
+TF1PivotOutColor = TF1p_pivot != TF1p_pivot[1] ? na : TF1PivotColor
+
+// ─── CPR plots (only current day) ─────────────────────────────────────────
+plot_p_tc = plot(
+     TF1ShowPivotRange and showTodayOnly ? TF1p_tc : na,
+     color=TF1PivotOutColor, title='Time Frame 1 - Pivot Range Top', linewidth=1, transp=60)
+
+plot(
+     TF1ShowPivotRange and showTodayOnly ? TF1p_pivot : na,
+     color=TF1PivotOutColor, title='Time Frame 1 - Previous Pivot', linewidth=2, transp=TF1PivotTransp)
+
+plot_p_bc = plot(
+     TF1ShowPivotRange and showTodayOnly ? TF1p_bc : na,
+     color=TF1PivotOutColor, title='Time Frame 1 - Pivot Range Bottom', linewidth=1, transp=60)
+
+fill(plot_p_bc, plot_p_tc, color=TF1PivotRangeColor, title='Time Frame 1 - Pivot Range Fill')
+
+// ─── Price + RSI conditions & alerts ──────────────────────────────────────
+PriceInTF1CPR        = close >= TF1p_bc and close <= TF1p_tc ? 1 : 0
+PriceEntersTF1CPR    = PriceInTF1CPR and not PriceInTF1CPR[1] ? 1 : 0
+
+PriceInTF1CPRandRSI14OBOS        = RSI14OBOS and PriceInTF1CPR ? 1 : 0
+PriceInTF1CPRandRSI14OBOSSignal = PriceInTF1CPRandRSI14OBOS and not PriceInTF1CPRandRSI14OBOS[1] ? 1 : 0
+
+alertcondition(
+     PriceEntersTF1CPR,
+     title='Alert - $ Enters TF1 CPR',
+     message='$ Enters TF1 CPR - Central Pivot Range 2x')
+
+alertcondition(
+     PriceInTF1CPRandRSI14OBOSSignal,
+     title='Alert - $ in TF1 CPR + RSI 14 OB/OS',
+     message='$ in TF1 CPR + RSI 14 OB/OS - Central Pivot Range 2x')
+
+
+// ===================  TF2 WEEKLY CPR BLOCK  ================================
+
+// show only current calendar week on intraday charts for TF2
+showThisWeekOnly = timeframe.isintraday and weekofyear(time) == weekofyear(timenow) and year(time) == year(timenow)
+
+TF2get_ohlc(t) =>
+    var float TF2_open  = na
+    var float TF2_high  = na
+    var float TF2_low   = na
+    var float TF2_close = na
+
+    TF2_switch = TF1is_new_bar(t)
+
+    TF2_open  := TF2_switch ? open : nz(TF2_open[1], open)
+    TF2_high  := TF2_switch or high > TF2_high[1] ? high : nz(TF2_high[1], high)
+    TF2_low   := TF2_switch or low < TF2_low[1] ? low : nz(TF2_low[1], low)
+    TF2_close := close
+
+    [TF2_open, TF2_high, TF2_low, TF2_close]
+
+[TF2o, TF2h, TF2l, TF2c] = TF2get_ohlc(TF2)
+
+var float TF2p_pivot = 0.0
+var float TF2p_bc    = 0.0
+var float TF2p_tc    = 0.0
+
+var float TF2p_h     = 0.0
+var float TF2p_l     = 0.0
+
+float TF2w_pivot = math.avg(TF2h, TF2l, TF2c)
+float TF2w_bc    = math.avg(TF2h, TF2l)
+float TF2w_tc    = TF2w_pivot - TF2w_bc + TF2w_pivot
+
+if TF1is_new_bar(TF2)
+    TF2p_pivot := TF2w_pivot[1]
+    TF2p_bc    := TF2w_bc[1]
+    TF2p_tc    := TF2w_tc[1]
+    TF2p_h     := TF2h[1]
+    TF2p_l     := TF2l[1]
+else
+    TF2p_pivot := TF2p_pivot[1]
+    TF2p_bc    := TF2p_bc[1]
+    TF2p_tc    := TF2p_tc[1]
+    TF2p_h     := TF2p_h[1]
+    TF2p_l     := TF2p_l[1]
+
+TF2r_1 = TF2p_pivot + TF2p_pivot - TF2p_l
+TF2s_1 = TF2p_pivot - (TF2p_h - TF2p_pivot)
+TF2r_2 = TF2p_pivot + TF2p_h - TF2p_l
+TF2s_2 = TF2p_pivot - (TF2p_h - TF2p_l)
+TF2r_3 = TF2p_h + 2 * (TF2p_pivot - TF2p_l)
+TF2s_3 = TF2p_l - 2 * (TF2p_h - TF2p_pivot)
+
+var int TF2BarsSince     = 0
+TF2BarsSince := TF1is_new_bar(TF2) ? 0 : TF2BarsSince[1] + 1
+
+var int TF2TimeFromCalcA = 0
+var int TF2TimeToCalcA   = 0
+
+if ta.change(time(TF2))
+    TF2TimeFromCalcA := bar_index[1]
+    TF2TimeToCalcA   := bar_index
+
+TF2TimeFromCalcB = bar_index[math.min(TF2BarsSince, 300)]
+TF2TimeToCalcB   = bar_index
+
+TF2TimeFrom = timeframe.isintraday ? TF2TimeFromCalcB : TF2TimeFromCalcA
+TF2TimeTo   = timeframe.isintraday ? TF2TimeToCalcB   : TF2TimeToCalcA
+
+var line TF2r_2_Extension = na
+var line TF2r_1_Extension = na
+var line TF2s_1_Extension = na
+var line TF2s_2_Extension = na
+
+if not na(TF2r_2_Extension[1])
+    line.delete(TF2r_2_Extension[1])
+if not na(TF2r_1_Extension[1])
+    line.delete(TF2r_1_Extension[1])
+if not na(TF2s_1_Extension[1])
+    line.delete(TF2s_1_Extension[1])
+if not na(TF2s_2_Extension[1])
+    line.delete(TF2s_2_Extension[1])
+
+TF2r_2_Extension := TF2ShowTargets and showThisWeekOnly and TF2r_2 > 0 ? line.new(TF2TimeFrom, TF2r_2, TF2TimeTo, TF2r_2, color=color.new(color.green, 10), style=line.style_dotted, extend=extend.right, width=3) : na
+TF2r_1_Extension := TF2ShowTargets and showThisWeekOnly and TF2r_1 > 0 ? line.new(TF2TimeFrom, TF2r_1, TF2TimeTo, TF2r_1, color=color.new(color.green, 10), style=line.style_dotted, extend=extend.right, width=3) : na
+TF2s_1_Extension := TF2ShowTargets and showThisWeekOnly and TF2s_1 > 0 ? line.new(TF2TimeFrom, TF2s_1, TF2TimeTo, TF2s_1, color=color.new(color.red, 10), style=line.style_dotted, extend=extend.right, width=3) : na
+TF2s_2_Extension := TF2ShowTargets and showThisWeekOnly and TF2s_2 > 0 ? line.new(TF2TimeFrom, TF2s_2, TF2TimeTo, TF2s_2, color=color.new(color.red, 10), style=line.style_dotted, extend=extend.right, width=3) : na
+
+TF2PivotColor =
+     TF2p_tc < TF2p_bc and TF2w_pivot < TF2p_pivot and TF2w_pivot > TF2p_tc ? color.orange :
+     TF2p_tc > TF2p_bc and TF2w_pivot > TF2p_pivot and TF2w_pivot < TF2p_tc ? color.orange :
+     TF2c < math.max(TF2p_bc, TF2p_tc) and TF2c > math.min(TF2p_bc, TF2p_tc) ? color.orange :
+     TF2w_pivot < TF2p_pivot ? color.red :
+     TF2w_pivot > TF2p_pivot ? color.green :
+     color.silver
+
+TF2PivotOutColor = TF2p_pivot != TF2p_pivot[1] ? na : TF2PivotColor
+
+TF2plot_p_tc = plot(TF2ShowPivotRange and showThisWeekOnly ? TF2p_tc : na, color=TF2PivotOutColor, title='Time Frame 2 - Pivot Range Top', linewidth=1, transp=60)
+plot(TF2ShowPivotRange and showThisWeekOnly ? TF2p_pivot : na, color=TF2PivotOutColor, title='Time Frame 2 - Previous Pivot', linewidth=2, transp=TF2PivotTransp)
+TF2plot_p_bc = plot(TF2ShowPivotRange and showThisWeekOnly ? TF2p_bc : na, color=TF2PivotOutColor, title='Time Frame 2 - Pivot Range Bottom', linewidth=1, transp=60)
+
+fill(TF2plot_p_bc, TF2plot_p_tc, color=TF2PivotRangeColor, title='Time Frame 2 - Pivot Range Fill')
+
+// TF2 price + RSI alerts
+PriceInTF2CPR        = close >= TF2p_bc and close <= TF2p_tc ? 1 : 0
+PriceEntersTF2CPR    = PriceInTF2CPR and not PriceInTF2CPR[1] ? 1 : 0
+
+PriceInTF2CPRandRSI14OBOS        = RSI14OBOS and PriceInTF2CPR ? 1 : 0
+PriceInTF2CPRandRSI14OBOSSignal = PriceInTF2CPRandRSI14OBOS and not PriceInTF2CPRandRSI14OBOS[1] ? 1 : 0
+
+alertcondition(PriceEntersTF2CPR, title='Alert - $ Enters TF2 CPR', message='$ Enters TF2 CPR - Central Pivot Range 2x')
+alertcondition(PriceInTF2CPRandRSI14OBOSSignal, title='Alert - $ in TF2 CPR + RSI 14 OB/OS', message='$ in TF2 CPR + RSI 14 OB/OS - Central Pivot Range 2x')
+
+alertcondition(PriceEntersTF1CPR or PriceEntersTF2CPR, title='Alert - $ Enters Any TF CPR', message='$ Enters Any TF CPR - Central Pivot Range 2x')
+alertcondition(PriceInTF1CPRandRSI14OBOSSignal or PriceInTF2CPRandRSI14OBOSSignal, title='Alert - $ in Any TF CPR + RSI 14 OB/OS', message='$ in Any TF CPR + RSI 14 OB/OS - Central Pivot Range 2x')
+
+
+
+// ===========Daily High Low and Pivot Level================================
+pdh = request.security(syminfo.tickerid, "D", high[1], lookahead = barmerge.lookahead_on)
+pdl = request.security(syminfo.tickerid, "D", low[1],  lookahead = barmerge.lookahead_on)
+pdp = request.security(syminfo.tickerid, "D", (high[1] + low[1] + close[1]) / 3.0, lookahead = barmerge.lookahead_on)
+
+var line pdhLine = na
+var line pdlLine = na
+var line pdpLine = na
+
+if not na(pdhLine[1])
+    line.delete(pdhLine[1])
+if not na(pdlLine[1])
+    line.delete(pdlLine[1])
+if not na(pdpLine[1])
+    line.delete(pdpLine[1])
+
+pdhLine := na
+pdlLine := na
+pdpLine := na
+
+if showDailyLevels and showTodayOnly
+    pdhLine     := line.new(TF1TimeFrom, pdh, TF1TimeTo, pdh, color = color.green, style = line.style_solid, width = 2, extend = extend.right)
+    pdlLine     := line.new(TF1TimeFrom, pdl, TF1TimeTo, pdl, color = color.green, style = line.style_solid, width = 2, extend = extend.right)
+    pdpLine     := line.new(TF1TimeFrom, pdp, TF1TimeTo, pdp, color = color.green, style = line.style_solid, width = 2, extend = extend.right)
+    
+
+// ===========Weekly High Low and Pivot Level================================
+pwh  = request.security(syminfo.tickerid, "W", high[1],  lookahead = barmerge.lookahead_on)
+pwl  = request.security(syminfo.tickerid, "W", low[1],   lookahead = barmerge.lookahead_on)
+pwp  = request.security(syminfo.tickerid, "W", (high[1] + low[1] + close[1]) / 3.0, lookahead = barmerge.lookahead_on)
+
+var line pwhLine  = na
+var line pwlLine  = na
+var line pwpLine  = na
+
+if not na(pwhLine[1])
+    line.delete(pwhLine[1])
+if not na(pwlLine[1])
+    line.delete(pwlLine[1])
+if not na(pwpLine[1])
+    line.delete(pwpLine[1])
+
+pwhLine  := na
+pwlLine  := na
+pwpLine  := na
+
+if showWeeklyLevels and showThisWeekOnly
+    pwhLine  := line.new(TF2TimeFrom, pwh,  TF2TimeTo, pwh, color = color.blue, style = line.style_solid, width = 2, extend = extend.right)
+    pwlLine  := line.new(TF2TimeFrom, pwl,  TF2TimeTo, pwl, color = color.blue, style = line.style_solid, width = 2, extend = extend.right)
+    pwpLine  := line.new(TF2TimeFrom, pwp,  TF2TimeTo, pwp, color = color.blue, style = line.style_solid, width = 2, extend = extend.right)
+    
+
+// ===========Monthly High Low and Pivot Level================================
+
+showThisMonthOnly = timeframe.isintraday and month(time) == month(timenow) and year(time) == year(timenow)
+
+pmh  = request.security(syminfo.tickerid, "1M", high[1],  lookahead = barmerge.lookahead_on)
+pml  = request.security(syminfo.tickerid, "1M", low[1],   lookahead = barmerge.lookahead_on)
+pmp  = request.security(syminfo.tickerid, "1M", (high[1] + low[1] + close[1]) / 3.0, lookahead = barmerge.lookahead_on)
+
+var line pmhLine  = na
+var line pmlLine  = na
+var line pmpLine  = na
+
+if not na(pmhLine[1])
+    line.delete(pmhLine[1])
+if not na(pmlLine[1])
+    line.delete(pmlLine[1])
+if not na(pmpLine[1])
+    line.delete(pmpLine[1])
+
+pmhLine  := na
+pmlLine  := na
+pmpLine  := na
+
+if showMonthlyLevels and showThisMonthOnly
+    pmhLine  := line.new(TF2TimeFrom, pmh,  TF2TimeTo, pmh, color = color.purple, style = line.style_solid, width = 2, extend = extend.right)
+    pmlLine  := line.new(TF2TimeFrom, pml,  TF2TimeTo, pml, color = color.purple, style = line.style_solid, width = 2, extend = extend.right)
+    pmpLine  := line.new(TF2TimeFrom, pmp,  TF2TimeTo, pmp, color = color.purple, style = line.style_solid, width = 2, extend = extend.right)
+
+
+// ===========Yearly High Low and Pivot Level================================
+showThisYearOnly = timeframe.isintraday and year(time) == year(timenow)
+
+pyh  = request.security(syminfo.tickerid, "12M", high[1],  lookahead = barmerge.lookahead_on)
+pyl  = request.security(syminfo.tickerid, "12M", low[1],   lookahead = barmerge.lookahead_on)
+pyp  = request.security(syminfo.tickerid, "12M", (high[1] + low[1] + close[1]) / 3.0, lookahead = barmerge.lookahead_on)
+
+var line pyhLine  = na
+var line pylLine  = na
+var line pypLine  = na
+
+if not na(pyhLine[1])
+    line.delete(pyhLine[1])
+if not na(pylLine[1])
+    line.delete(pylLine[1])
+if not na(pypLine[1])
+    line.delete(pypLine[1])
+
+pyhLine  := na
+pylLine  := na
+pypLine  := na
+
+if showYearlyLevels and showThisYearOnly
+    pyhLine  := line.new(TF2TimeFrom, pyh,  TF2TimeTo, pyh, color = color.orange, style = line.style_solid, width = 2, extend = extend.right)
+    pylLine  := line.new(TF2TimeFrom, pyl,  TF2TimeTo, pyl, color = color.orange, style = line.style_solid, width = 2, extend = extend.right)
+    pypLine  := line.new(TF2TimeFrom, pyp,  TF2TimeTo, pyp, color = color.orange, style = line.style_solid, width = 2, extend = extend.right)
+
+
+
+//===============Labels with Values=============
+
+dlabelOffsetBars = input.int(30, "Day Label offset bars to right", minval=1, maxval=100)
+wlabelOffsetBars = input.int(50, "Week Label offset bars to right", minval=1, maxval=100)
+mlabelOffsetBars = input.int(70, "Month Label offset bars to right", minval=1, maxval=100)
+ylabelOffsetBars = input.int(90, "Yearly Label offset bars to right", minval=1, maxval=100)
+
+var label pdhLabel = na
+var label pdlLabel = na
+var label pdpLabel = na
+
+var label pwhLabel = na
+var label pwlLabel = na
+var label pwpLabel = na
+
+var label pmhLabel = na
+var label pmlLabel = na
+var label pmpLabel = na
+
+var label pyhLabel  = na
+var label pylLabel  = na
+var label pypLabel  = na
+
+if not na(pdhLabel[1])
+    label.delete(pdhLabel[1])
+if not na(pdlLabel[1])
+    label.delete(pdlLabel[1])
+if not na(pdpLabel[1])
+    label.delete(pdpLabel[1])
+
+if not na(pwhLabel[1])
+    label.delete(pwhLabel[1])
+if not na(pwlLabel[1])
+    label.delete(pwlLabel[1])
+if not na(pwpLabel[1])
+    label.delete(pwpLabel[1])
+
+if not na(pmhLabel[1])
+    label.delete(pmhLabel[1])
+if not na(pmlLabel[1])
+    label.delete(pmlLabel[1])
+if not na(pmpLabel[1])
+    label.delete(pmpLabel[1])
+
+if not na(pyhLabel[1])
+    label.delete(pyhLabel[1])
+if not na(pylLabel[1])
+    label.delete(pylLabel[1])
+if not na(pypLabel[1])
+    label.delete(pypLabel[1])
+
+pdhLabel    := na
+pdlLabel    := na
+pdpLabel    := na
+
+pwhLabel    := na
+pwlLabel    := na
+pwpLabel    := na
+
+pmhLabel    := na
+pmlLabel    := na
+pmpLabel    := na
+
+pyhLabel  := na
+pylLabel  := na
+pypLabel  := na
+
+// For Daily labels - wrap the label creation with condition
+if showDailyLevels and showTodayOnly
+    pdhLabel    := label.new(bar_index + dlabelOffsetBars, pdh,
+         text = "PDH " + str.tostring(pdh, "#.##"),
+         xloc = xloc.bar_index,
+         color = color.new(color.green, 0),
+         textcolor = color.white,
+         style = label.style_label_left,
+         size = size.normal)
+
+    pdlLabel    := label.new(bar_index + dlabelOffsetBars, pdl,
+         text = "PDL " + str.tostring(pdl, "#.##"),
+         xloc = xloc.bar_index,
+         color = color.new(color.green, 0),
+         textcolor = color.white,
+         style = label.style_label_left,
+         size = size.normal)
+
+    pdpLabel := label.new(bar_index + dlabelOffsetBars, pdp,
+         text = "PDP " + str.tostring(pdp, "#.##"),
+         xloc = xloc.bar_index,
+         color = color.new(color.green, 0),
+         textcolor = color.white,
+         style = label.style_label_left,
+         size = size.normal)
+
+// For Weekly labels
+if showWeeklyLevels and showThisWeekOnly
+    pwhLabel  := label.new(bar_index + wlabelOffsetBars, pwh,
+         text = "PWH " + str.tostring(pwh, "#.##"),
+         xloc = xloc.bar_index,
+         color = color.new(color.blue, 0),
+         textcolor = color.white,
+         style = label.style_label_left,
+         size = size.normal)
+
+    pwlLabel   := label.new(bar_index + wlabelOffsetBars, pwl,
+         text = "PWL " + str.tostring(pwl, "#.##"),
+         xloc = xloc.bar_index,
+         color = color.new(color.blue, 0),
+         textcolor = color.white,
+         style = label.style_label_left,
+         size = size.normal)
+
+    pwpLabel := label.new(bar_index + wlabelOffsetBars, pwp,
+         text = "PWP " + str.tostring(pwp, "#.##"),
+         xloc = xloc.bar_index,
+         color = color.new(color.blue, 0),
+         textcolor = color.white,
+         style = label.style_label_left,
+         size = size.normal)
+
+// For Monthly labels
+if showMonthlyLevels
+    pmhLabel  := label.new(bar_index + mlabelOffsetBars, pmh,
+         text = "PMH " + str.tostring(pmh, "#.##"),
+         xloc = xloc.bar_index,
+         color = color.new(color.purple, 0),
+         textcolor = color.white,
+         style = label.style_label_left,
+         size = size.normal)
+
+    pmlLabel  := label.new(bar_index + mlabelOffsetBars, pml,
+         text = "PML " + str.tostring(pml, "#.##"),
+         xloc = xloc.bar_index,
+         color = color.new(color.purple, 0),
+         textcolor = color.white,
+         style = label.style_label_left,
+         size = size.normal)
+
+    pmpLabel := label.new(bar_index + mlabelOffsetBars, pmp,
+         text = "PMP " + str.tostring(pmp, "#.##"),
+         xloc = xloc.bar_index,
+         color = color.new(color.purple, 0),
+         textcolor = color.white,
+         style = label.style_label_left,
+         size = size.normal)
+
+// For Yearly labels
+if showYearlyLevels
+    pyhLabel  := label.new(bar_index + ylabelOffsetBars, pyh,
+         text = "PYH " + str.tostring(pyh, "#.##"),
+         xloc = xloc.bar_index,
+         color = color.new(color.orange, 0),
+         textcolor = color.black,
+         style = label.style_label_left,
+         size = size.normal)
+
+    pylLabel  := label.new(bar_index + ylabelOffsetBars, pyl,
+         text = "PYL " + str.tostring(pyl, "#.##"),
+         xloc = xloc.bar_index,
+         color = color.new(color.orange, 0),
+         textcolor = color.black,
+         style = label.style_label_left,
+         size = size.normal)
+
+    pypLabel := label.new(bar_index + ylabelOffsetBars, pyp,
+         text = "PYP " + str.tostring(pyp, "#.##"),
+         xloc = xloc.bar_index,
+         color = color.new(color.orange, 0),
+         textcolor = color.black,
+         style = label.style_label_left,
+         size = size.normal)
+
+// ─── EMA, VWAP, Bollinger Calculations ─────────────────────────────────────
+ema9   = ta.ema(close, 9)
+ema21  = ta.ema(close, 21)
+ema200 = ta.ema(close, 200)
+
+// Built‑in session VWAP
+vwapVal = ta.vwap(close)
+
+// Bollinger Bands (20, 2)
+bbLen  = 20
+bbMult = 1.75
+bbBasis = ta.sma(close, bbLen)
+bbDev   = ta.stdev(close, bbLen) * bbMult
+bbUpper = bbBasis + bbDev
+bbLower = bbBasis - bbDev
+
+// ─── EMA Plots ─────────────────────────────────────────────────────────────
+plot(showAllEma and showEMA9   ? ema9   : na, title='EMA 9',   color=color.new(color.blue,  30), linewidth=1)
+plot(showAllEma and showEMA21  ? ema21  : na, title='EMA 21',  color=color.new(color.green, 30), linewidth=1)
+plot(showAllEma and showEMA200 ? ema200 : na, title='EMA 200', color=color.new(color.orange,0), linewidth=2)
+
+// ─── VWAP Plot ─────────────────────────────────────────────────────────────
+plot(showVWAP and showTodayOnly ? vwapVal : na,title='VWAP',color=color.new(color.black, 40),linewidth=1)
+
+// ─── Bollinger Band Plots ─────────────────────────────────────────────────
+// bbBasisPlot = plot(showBB ? bbBasis : na, title='BB Basis', color=color.new(color.blue, 0), linewidth=1)
+bbUpperPlot = plot(showBB ? bbUpper : na, title='BB Upper', color=color.new(color.red, 30), linewidth=1)
+bbLowerPlot = plot(showBB ? bbLower : na, title='BB Lower', color=color.new(color.green, 30), linewidth=1)
+
+
