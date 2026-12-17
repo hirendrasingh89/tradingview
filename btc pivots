@@ -1,0 +1,212 @@
+//@version=5
+indicator("PIVOT POINTS BTC 24x7 v1", shorttitle="Pivot Points BTC", overlay=true, max_lines_count=500, max_labels_count=500, calc_bars_count=5000)
+
+// ───────────── Inputs ─────────────
+showTrad   = input.bool(true, "Show Traditional")
+showWoodie = input.bool(true, "Show Woodie")
+showHist   = input.bool(false, "Show historical pivots")
+pivTFIn    = input.string("Auto", "Pivots Timeframe", options=["Auto", "Daily", "Weekly", "Monthly", "Yearly"])
+nBack      = input.int(15, "Number of Pivots Back", minval=1, maxval=100)
+symIn      = input.symbol("", "Symbol")
+showLabels = input.bool(true, "Labels")
+lblFont    = input.int(11, "Labels font", minval=6, maxval=30)
+weekExt    = input.string("Week end", "Weekly levels extend to", options=["Week end", "Current day end"])
+debugOn    = input.bool(false, "Show debug label")
+
+grpT = "Traditional colors"
+tP = input.color(color.orange, "Pivot (P)", group=grpT)
+tR = input.color(color.red, "Resistance (R)", group=grpT)
+tS = input.color(color.green, "Support (S)", group=grpT)
+
+grpW = "Woodie colors"
+wP = input.color(color.fuchsia, "Pivot (P)", group=grpW)
+wR = input.color(color.new(color.red, 30), "Resistance (R)", group=grpW)
+wS = input.color(color.new(color.teal, 30), "Support (S)", group=grpW)
+
+// ───────────── Helpers ─────────────
+sym = symIn == "" ? syminfo.tickerid : symIn
+
+tfRes = switch pivTFIn
+    "Daily"   => "D"
+    "Weekly"  => "W"
+    "Monthly" => "M"
+    "Yearly"  => "12M"
+    // Auto: charts up to 15 min -> daily pivots; 30 min, 1 hour and daily charts -> weekly pivots
+    => timeframe.isintraday ? (timeframe.in_seconds() <= 900 ? "D" : "W") : timeframe.isdaily ? "W" : timeframe.isweekly ? "M" : "12M"
+
+lblSize = lblFont <= 8 ? size.tiny : lblFont <= 10 ? size.small : lblFont <= 12 ? size.normal : lblFont <= 16 ? size.large : size.huge
+
+type PSet
+    array<line>  lines
+    array<label> lbls
+
+// h,l,c = previous period high/low/close, o = current period open
+// returns [P, R1..R5, S1..S5, levelCount]
+f_calc(bool woodie, float h, float l, float c, float o) =>
+    float r  = h - l
+    float p  = na
+    float r1 = na
+    float r2 = na
+    float r3 = na
+    float r4 = na
+    float r5 = na
+    float s1 = na
+    float s2 = na
+    float s3 = na
+    float s4 = na
+    float s5 = na
+    int n = 0
+    if woodie
+        p  := (h + l + 2 * o) / 4
+        r1 := 2 * p - l
+        s1 := 2 * p - h
+        r2 := p + r
+        s2 := p - r
+        r3 := h + 2 * (p - l)
+        s3 := l - 2 * (h - p)
+        r4 := r3 + r
+        s4 := s3 - r
+        n  := 4
+    else
+        p  := (h + l + c) / 3
+        r1 := 2 * p - l
+        s1 := 2 * p - h
+        r2 := p + r
+        s2 := p - r
+        r3 := h + 2 * (p - l)
+        s3 := l - 2 * (h - p)
+        r4 := p * 3 + (h - 3 * l)
+        s4 := p * 3 - (3 * h - l)
+        r5 := p * 4 + (h - 4 * l)
+        s5 := p * 4 - (4 * h - l)
+        n  := 5
+    [p, r1, r2, r3, r4, r5, s1, s2, s3, s4, s5, n]
+
+// Lines are placed by candle number (startX .. endX)
+f_newSet(array<float> vals, int cnt, color pc, color rc, color sc, string prefix, string lstyle, int startX, int endX) =>
+    PSet s = PSet.new(array.new<line>(), array.new<label>())
+    names = array.from("P", "R1", "R2", "R3", "R4", "R5", "S1", "S2", "S3", "S4", "S5")
+    for i = 0 to 10
+        float v = array.get(vals, i)
+        int k = i <= 5 ? i : i - 5
+        if not na(v) and k <= cnt
+            color col = i == 0 ? pc : (i <= 5 ? rc : sc)
+            array.push(s.lines, line.new(startX, v, endX, v, xloc=xloc.bar_index, color=col, width=1, style=lstyle))
+            if showLabels
+                array.push(s.lbls, label.new(endX, v, prefix + array.get(names, i) + "  " + str.tostring(v, format.mintick), xloc=xloc.bar_index,
+                  style=label.style_label_left, color=color.new(color.white, 100), textcolor=col, size=lblSize))
+    s
+
+f_trim(array<PSet> sets, int keep) =>
+    while array.size(sets) > keep
+        PSet old = array.shift(sets)
+        for ln in old.lines
+            line.delete(ln)
+        for lb in old.lbls
+            label.delete(lb)
+
+// Latest set only: stretch to the end of the current day / week.
+// Older sets keep the last end they were stretched to.
+f_extend(array<PSet> sets, int endX) =>
+    if array.size(sets) > 0
+        PSet cur = array.last(sets)
+        for ln in cur.lines
+            line.set_x2(ln, endX)
+        for lb in cur.lbls
+            label.set_x(lb, endX)
+
+// ───────────── Day / week end (24x7 market) ─────────────
+// A day runs midnight to midnight in the exchange timezone (UTC for most crypto exchanges).
+// A week runs Monday to Sunday. Lines are placed by candle count, because TradingView
+// converts a far-future time into candles in a way that does not match the chart.
+int minsNow = hour(time, syminfo.timezone) * 60 + minute(time, syminfo.timezone)
+int tfMin = math.max(1, math.round(timeframe.in_seconds() / 60))
+
+// Candles still to come today, and candles in a full day
+int barsToday = timeframe.isintraday ? math.max(0, math.ceil((1440 - minsNow) / tfMin) - 1) : 0
+int barsPerDay = timeframe.isintraday ? math.max(1, math.ceil(1440 / tfMin)) : 1
+
+// Weekday worked out from the time itself, in exchange time (0 = Sunday ... 6 = Saturday)
+int utcMins = hour(time, "UTC") * 60 + minute(time, "UTC")
+int dM = minsNow - utcMins
+int offM = dM > 720 ? dM - 1440 : (dM < -720 ? dM + 1440 : dM)
+int localDays = math.floor((time + offM * 60000) / 86400000)
+int wdy = (localDays + 4) % 7
+int iso = (wdy + 6) % 7          // 0 = Monday ... 6 = Sunday
+int daysToWkEnd = 6 - iso        // days left until Sunday
+
+int barsWeek = timeframe.isintraday ? barsToday + daysToWkEnd * barsPerDay : (timeframe.isdaily ? daysToWkEnd : 0)
+
+// Where the lines stop (as a candle number): daily levels -> last candle of today; weekly levels -> last candle of the week
+int barsAhead = (tfRes == "W" and weekExt == "Week end") ? barsWeek : barsToday
+int dayEnd = bar_index + math.min(barsAhead, 490)
+
+// ───────────── Data from previous period ─────────────
+// Only used when a different symbol is chosen in the "Symbol" input
+useSec = symIn != "" and symIn != syminfo.tickerid
+[ph, pl, pc_, co] = request.security(sym, tfRes, [high[1], low[1], close[1], open], lookahead=barmerge.lookahead_on)
+
+// Periods are tracked from the chart's own bars, so a week always runs Monday to Sunday
+var int wkCount = 0
+if not na(time[1]) and (iso < iso[1] or time - time[1] >= 6 * 86400000)
+    wkCount += 1
+int perKey = tfRes == "D" ? dayofmonth + 100 * month + 10000 * year : tfRes == "W" ? wkCount : tfRes == "M" ? month + 100 * year : year
+
+var int   lastPer = na
+var float curH    = na
+var float curL    = na
+var float curC    = na
+var float oPH     = na
+var float oPL     = na
+var float oPC     = na
+bool ownNew = na(lastPer) or perKey != lastPer
+if ownNew
+    oPH     := curH
+    oPL     := curL
+    oPC     := curC
+    curH    := high
+    curL    := low
+    lastPer := perKey
+else
+    curH := math.max(curH, high)
+    curL := math.min(curL, low)
+curC := close
+
+newPeriod = useSec ? timeframe.change(tfRes) : ownNew
+float usH = useSec ? ph  : oPH
+float usL = useSec ? pl  : oPL
+float usC = useSec ? pc_ : oPC
+float usO = useSec ? co  : open
+
+var array<PSet> tradSets   = array.new<PSet>()
+var array<PSet> woodieSets = array.new<PSet>()
+
+// Only build levels for recent periods. Older ones are never shown (they are deleted
+// straight away), and creating thousands of them is what can make a long chart fail.
+int periodMs = tfRes == "D" ? 86400000 : tfRes == "W" ? 7 * 86400000 : tfRes == "M" ? 31 * 86400000 : 366 * 86400000
+bool recentOK = time >= last_bar_time - ((showHist ? nBack : 1) + 2) * periodMs
+
+if newPeriod and recentOK and not na(usH) and not na(usL) and not na(usC)
+    if showTrad
+        [p, r1, r2, r3, r4, r5, s1, s2, s3, s4, s5, n] = f_calc(false, usH, usL, usC, usO)
+        array.push(tradSets, f_newSet(array.from(p, r1, r2, r3, r4, r5, s1, s2, s3, s4, s5), n, tP, tR, tS, "", line.style_solid, bar_index, dayEnd))
+        f_trim(tradSets, showHist ? nBack : 1)
+    if showWoodie
+        [wp, wr1, wr2, wr3, wr4, wr5, ws1, ws2, ws3, ws4, ws5, wn] = f_calc(true, usH, usL, usC, usO)
+        array.push(woodieSets, f_newSet(array.from(wp, wr1, wr2, wr3, wr4, wr5, ws1, ws2, ws3, ws4, ws5), wn, wP, wR, wS, "W ", line.style_solid, bar_index, dayEnd))
+        f_trim(woodieSets, showHist ? nBack : 1)
+
+// Only touch the lines when the end actually changes (once a day / once a week)
+var int lastExt = na
+if na(lastExt) or dayEnd != lastExt
+    f_extend(tradSets, dayEnd)
+    f_extend(woodieSets, dayEnd)
+    lastExt := dayEnd
+
+// ───────────── Debug ─────────────
+var label dbg = na
+if debugOn and barstate.islast
+    if na(dbg)
+        dbg := label.new(bar_index, high, "", style=label.style_label_down, color=color.new(color.gray, 20), textcolor=color.white)
+    label.set_xy(dbg, bar_index, high)
+    label.set_text(dbg, "candles ahead: " + str.tostring(barsAhead) + " | weekday (Mon=0): " + str.tostring(iso) + " | days to Sun: " + str.tostring(daysToWkEnd) + " | pivot TF: " + tfRes + " | tz: " + syminfo.timezone)
